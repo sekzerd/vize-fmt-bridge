@@ -57,8 +57,8 @@ fn usage() -> &'static str {
      \x20 --keep-temp     keep the temporary file (debug)\n\
      \x20 --no-prettierrc ignore .prettierrc* and use only defaults + explicit arguments\n\
      \x20 --print-args    only print the vize arguments that would be executed and exit (debug)\n\
-     \x20 --tmpdir <dir>  where the scratch file goes (default: /dev/shm or $XDG_RUNTIME_DIR when writable,\n\
-     \x20                 else the buffer's directory; set $VIZE_FMT_BRIDGE_TMPDIR to change it globally)\n\
+     \x20 --tmpdir <dir>  where the scratch file goes (default: tmpfs on Linux, else the OS temp dir;\n\
+     \x20                 set $VIZE_FMT_BRIDGE_TMPDIR to change it globally)\n\
      \x20 --timing        print per-phase timings to stderr\n\
      \x20 -- <args...>    pass remaining arguments through to vize fmt, e.g. -- --single-quote --no-semi --print-width 120\n\
      \x20 -h, --help      show this help\n"
