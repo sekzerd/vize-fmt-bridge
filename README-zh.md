@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-[Vize](https://vizejs.dev)的格式化转换桥，用于Zed / Vscode
+[Vize](https://vizejs.dev) 的fmt桥接，用于Zed / Vscode
 
 存在的理由：Zed / VS Code 这类编辑器的 *external formatter* 只认“stdin 进、stdout 出”，而
 `vize fmt` 只接受文件路径或 glob（`-w` 原地改写），且不读 stdin。这个几十 KB 的小程序在缓冲区
