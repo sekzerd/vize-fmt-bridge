@@ -24,7 +24,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_EXE: &str = r"D:\SDK\vize\vize.exe";
 
@@ -41,6 +41,10 @@ struct Args {
     no_prettierrc: bool,
     /// Only print the vize arguments that would be executed (debug)
     print_args: bool,
+    /// Directory for the scratch file (default: a RAM-backed dir when the OS has one, else the buffer dir)
+    tmpdir: Option<PathBuf>,
+    /// Print per-phase timings to stderr
+    timing: bool,
 }
 
 fn usage() -> &'static str {
@@ -53,6 +57,9 @@ fn usage() -> &'static str {
      \x20 --keep-temp     keep the temporary file (debug)\n\
      \x20 --no-prettierrc ignore .prettierrc* and use only defaults + explicit arguments\n\
      \x20 --print-args    only print the vize arguments that would be executed and exit (debug)\n\
+     \x20 --tmpdir <dir>  where the scratch file goes (default: /dev/shm or $XDG_RUNTIME_DIR when writable,\n\
+     \x20                 else the buffer's directory; set $VIZE_FMT_BRIDGE_TMPDIR to change it globally)\n\
+     \x20 --timing        print per-phase timings to stderr\n\
      \x20 -- <args...>    pass remaining arguments through to vize fmt, e.g. -- --single-quote --no-semi --print-width 120\n\
      \x20 -h, --help      show this help\n"
 }
@@ -88,6 +95,12 @@ fn parse_args() -> Result<Args, String> {
             "--keep-temp" => a.keep_temp = true,
             "--no-prettierrc" => a.no_prettierrc = true,
             "--print-args" => a.print_args = true,
+            "--tmpdir" => {
+                a.tmpdir = Some(PathBuf::from(
+                    it.next().ok_or("--tmpdir requires an argument")?,
+                ));
+            }
+            "--timing" => a.timing = true,
             "--" => {
                 // Stop parsing: pass everything that follows through to vize fmt
                 for rest in it.by_ref() {
@@ -340,6 +353,40 @@ mod tests {
     }
 }
 
+/// Candidate directories for the scratch file, most memory-friendly first.
+///
+/// `vize fmt` only accepts a path, but it resolves project configuration from the working
+/// directory (verified: a file outside the project formats identically when cwd is the project),
+/// so the scratch file may live anywhere. Linux offers real RAM filesystems (`/dev/shm`,
+/// `$XDG_RUNTIME_DIR`); other platforms fall back to the buffer's own directory unless the user
+/// points `--tmpdir` / `$VIZE_FMT_BRIDGE_TMPDIR` at a RAM disk they created.
+fn tmpdir_candidates(explicit: Option<&Path>, buffer_dir: &Path) -> Vec<(PathBuf, String)> {
+    let mut v: Vec<(PathBuf, String)> = Vec::new();
+
+    if let Some(p) = explicit {
+        v.push((p.to_path_buf(), "--tmpdir".to_string()));
+    }
+    if let Ok(p) = env::var("VIZE_FMT_BRIDGE_TMPDIR") {
+        if !p.trim().is_empty() {
+            v.push((PathBuf::from(&p), "$VIZE_FMT_BRIDGE_TMPDIR".to_string()));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        v.push((PathBuf::from("/dev/shm"), "tmpfs /dev/shm".to_string()));
+        if let Ok(x) = env::var("XDG_RUNTIME_DIR") {
+            if !x.trim().is_empty() {
+                v.push((PathBuf::from(x), "tmpfs $XDG_RUNTIME_DIR".to_string()));
+            }
+        }
+    }
+
+    v.push((env::temp_dir(), "OS temp dir".to_string()));
+    v.push((buffer_dir.to_path_buf(), "buffer directory".to_string()));
+    v
+}
+
 fn main() {
     // Return a code rather than calling process::exit: exiting early skips TempFile's Drop and
     // leaves the temporary file behind in the user's project
@@ -425,31 +472,48 @@ fn real_main() -> i32 {
         return 0;
     }
 
-    // 3. Write the temporary file (same directory, so config discovery matches the real file)
+    // 3. Write the scratch file. `vize fmt` needs a real path, but it discovers project config
+    //    from the working directory, so the file may live anywhere — prefer a RAM-backed directory
+    //    so the buffer never has to touch the disk (matters on spinning disks).
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp = TempFile {
-        path: dir.join(format!("vize-fmt-{}-{}.{}", std::process::id(), nanos, ext)),
-        keep: args.keep_temp,
-    };
+    let name = format!("vize-fmt-{}-{}.{}", std::process::id(), nanos, ext);
 
     let passthrough = |reason: &str, input: &str| {
         eprintln!("vize-fmt-bridge: {reason}; passing input through unchanged");
         let _ = io::stdout().write_all(input.as_bytes());
     };
 
-    // Pass the temporary file to vize as an absolute path (cwd stays `dir`, so config discovery
-    // is unaffected)
-    let tmp_abs = fs::canonicalize(&tmp.path).unwrap_or_else(|_| tmp.path.clone());
-
-    if let Err(e) = fs::write(&tmp.path, input.as_bytes()) {
-        passthrough(&format!("failed to write temporary file: {e}"), &input);
-        return fail_code;
+    let t_write = Instant::now();
+    let mut chosen: Option<(TempFile, String)> = None;
+    let mut write_err = String::new();
+    for (cand_dir, label) in tmpdir_candidates(args.tmpdir.as_deref(), &dir) {
+        let tmp = TempFile {
+            path: cand_dir.join(&name),
+            keep: args.keep_temp,
+        };
+        match fs::write(&tmp.path, input.as_bytes()) {
+            Ok(()) => {
+                chosen = Some((tmp, label));
+                break;
+            }
+            Err(e) => write_err = format!("{}: {e}", cand_dir.display()),
+        }
     }
+    let write_elapsed = t_write.elapsed();
+
+    let Some((tmp, tmp_label)) = chosen else {
+        passthrough(&format!("failed to write the scratch file ({write_err})"), &input);
+        return fail_code;
+    };
+    // Pass the scratch file to vize as an absolute path (cwd stays `dir`, so config discovery is
+    // unaffected)
+    let tmp_abs = std::path::absolute(&tmp.path).unwrap_or_else(|_| tmp.path.clone());
 
     // 4. Try each candidate vize executable in order
+    let t_run = Instant::now();
     let mut last_err = String::new();
     let mut ok = false;
     for exe in vize_candidates(&args.exe) {
@@ -461,6 +525,7 @@ fn real_main() -> i32 {
             Err(e) => last_err = e,
         }
     }
+    let run_elapsed = t_run.elapsed();
 
     if !ok {
         passthrough(&last_err, &input);
@@ -468,13 +533,29 @@ fn real_main() -> i32 {
     }
 
     // 5. Read the result back and write it out
-    match fs::read_to_string(&tmp.path) {
+    let t_read = Instant::now();
+    let result = fs::read_to_string(&tmp.path);
+    let read_elapsed = t_read.elapsed();
+
+    if args.timing {
+        eprintln!(
+            "vize-fmt-bridge: scratch in {} ({}) write={:.1}ms vize={:.1}ms read={:.1}ms total={:.1}ms",
+            tmp.path.parent().map(|p| p.display().to_string()).unwrap_or_default(),
+            tmp_label,
+            write_elapsed.as_secs_f64() * 1000.0,
+            run_elapsed.as_secs_f64() * 1000.0,
+            read_elapsed.as_secs_f64() * 1000.0,
+            (write_elapsed + run_elapsed + read_elapsed).as_secs_f64() * 1000.0,
+        );
+    }
+
+    match result {
         Ok(text) => {
             let _ = io::stdout().write_all(text.as_bytes());
             0
         }
         Err(e) => {
-            passthrough(&format!("failed to read back temporary file: {e}"), &input);
+            passthrough(&format!("failed to read back the scratch file: {e}"), &input);
             fail_code
         }
     }
