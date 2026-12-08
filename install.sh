@@ -81,6 +81,17 @@ need curl
 need tar
 need awk
 
+# Native tools (awk, curl, tar, python3) cannot open MSYS /tmp paths; on macOS/Linux cygpath
+# does not exist and the value is passed through unchanged.
+to_host_path() {
+    if command -v cygpath >/dev/null 2>&1; then
+        cygpath -w "$1" 2>/dev/null || printf '%s' "$1"
+    else
+        printf '%s' "$1"
+    fi
+}
+
+
 # ---------------- 1. platform ----------------
 if [ -z "$TARGET" ]; then
     os=$(uname -s)
@@ -131,15 +142,17 @@ install_binary() {
         [ -n "$url" ] || fail "release $VERSION has no $ASSET (pass --target for another platform, or publish a build first)"
 
         tmpd=$(mktemp -d)
+        # curl/tar are native binaries on MSYS and cannot open /tmp/... paths
+        tmpd_host=$(to_host_path "$tmpd")
         trap 'rm -rf "$tmpd"' EXIT
         info "downloading $ASSET ($VERSION)"
-        curl -fsSL -o "$tmpd/$ASSET" "$url" || fail "download failed: $url"
+        curl -fsSL -o "$tmpd_host/$ASSET" "$url" || fail "download failed: $url"
 
         sha_url=$(printf '%s' "$json" \
             | grep -o "\"browser_download_url\"[[:space:]]*:[[:space:]]*\"[^\"]*/${ASSET}.sha256\"" \
             | head -n1 | sed 's/.*"\(https[^"]*\)"$/\1/')
         if [ -n "$sha_url" ]; then
-            curl -fsSL -o "$tmpd/$ASSET.sha256" "$sha_url" || true
+            curl -fsSL -o "$tmpd_host/$ASSET.sha256" "$sha_url" || true
             if [ -s "$tmpd/$ASSET.sha256" ]; then
                 expect=$(awk '{print $1}' "$tmpd/$ASSET.sha256" | head -n1)
                 if command -v sha256sum >/dev/null 2>&1; then
@@ -152,6 +165,8 @@ install_binary() {
             fi
         fi
 
+        # GNU tar treats "C:/..." as host:path, so keep MSYS paths here (curl above needs the
+        # native form). Both are identity mappings on macOS/Linux.
         tar -xzf "$tmpd/$ASSET" -C "$tmpd" || fail "failed to extract $ASSET"
         found=$(find "$tmpd" -type f -name "$BIN" | head -n1)
         [ -n "$found" ] || fail "archive does not contain $BIN"
@@ -227,16 +242,6 @@ try{JSON.parse(t);}catch(e){console.error("JSON parse failed: "+e.message);proce
 ' "$host"
     else
         warn "neither python3 nor node found; skipping JSON validation (a backup was still made)"
-    fi
-}
-
-# Native tools (awk, tar, python3) cannot open MSYS /tmp paths; on macOS/Linux cygpath does not
-# exist and the value is passed through unchanged.
-to_host_path() {
-    if command -v cygpath >/dev/null 2>&1; then
-        cygpath -w "$1" 2>/dev/null || printf '%s' "$1"
-    else
-        printf '%s' "$1"
     fi
 }
 
