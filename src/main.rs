@@ -28,6 +28,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_EXE: &str = r"D:\SDK\vize\vize.exe";
 
+/// How long a formatted result stays reusable, in seconds (see `--cache-ttl`).
+const DEFAULT_CACHE_TTL_SECS: u64 = 60;
+
 #[derive(Default)]
 struct Args {
     path: Option<PathBuf>,
@@ -45,6 +48,12 @@ struct Args {
     tmpdir: Option<PathBuf>,
     /// Print per-phase timings to stderr
     timing: bool,
+    /// Result-cache TTL in seconds (default 60; 0 disables caching)
+    cache_ttl: Option<u64>,
+    /// Disable the result cache entirely
+    no_cache: bool,
+    /// Directory holding cached results (default: a subdirectory of the scratch dir)
+    cache_dir: Option<PathBuf>,
 }
 
 fn usage() -> &'static str {
@@ -60,6 +69,9 @@ fn usage() -> &'static str {
      \x20 --tmpdir <dir>  where the scratch file goes (default: tmpfs on Linux, else the OS temp dir;\n\
      \x20                 set $VIZE_FMT_BRIDGE_TMPDIR to change it globally)\n\
      \x20 --timing        print per-phase timings to stderr\n\
+     \x20 --cache-ttl <s> reuse a formatting result for identical input this many seconds (default 60, 0 disables)\n\
+     \x20 --no-cache      never read or write the result cache\n\
+     \x20 --cache-dir <d> where cached results live (default: <scratch dir>/vize-fmt-cache)\n\
      \x20 -- <args...>    pass remaining arguments through to vize fmt, e.g. -- --single-quote --no-semi --print-width 120\n\
      \x20 -h, --help      show this help\n"
 }
@@ -71,6 +83,10 @@ fn parse_args() -> Result<Args, String> {
         match arg.as_str() {
             "-h" | "--help" => {
                 print!("{}", usage());
+                std::process::exit(0);
+            }
+            "-V" | "--version" => {
+                println!("vize-fmt-bridge {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
             "--path" => {
@@ -101,6 +117,19 @@ fn parse_args() -> Result<Args, String> {
                 ));
             }
             "--timing" => a.timing = true,
+            "--cache-ttl" => {
+                let v = it.next().ok_or("--cache-ttl requires an argument")?;
+                a.cache_ttl = Some(
+                    v.parse::<u64>()
+                        .map_err(|_| format!("--cache-ttl expects seconds, got {v}"))?,
+                );
+            }
+            "--no-cache" => a.no_cache = true,
+            "--cache-dir" => {
+                a.cache_dir = Some(PathBuf::from(
+                    it.next().ok_or("--cache-dir requires an argument")?,
+                ));
+            }
             "--" => {
                 // Stop parsing: pass everything that follows through to vize fmt
                 for rest in it.by_ref() {
@@ -387,6 +416,75 @@ fn tmpdir_candidates(explicit: Option<&Path>, buffer_dir: &Path) -> Vec<(PathBuf
     v
 }
 
+fn fnv1a64(mut h: u64, bytes: &[u8]) -> u64 {
+    const PRIME: u64 = 0x100000001b3;
+    for b in bytes {
+        h ^= *b as u64;
+        h = h.wrapping_mul(PRIME);
+    }
+    h
+}
+
+/// Cache key: everything that changes the output (binary identity, arguments, extension, text).
+fn cache_key(exe: &Path, ext: &str, extra: &[String], text: &str) -> String {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    h = fnv1a64(h, exe.to_string_lossy().as_bytes());
+    if let Ok(md) = fs::metadata(exe) {
+        h = fnv1a64(h, &md.len().to_le_bytes());
+        if let Ok(t) = md.modified() {
+            if let Ok(d) = t.duration_since(UNIX_EPOCH) {
+                h = fnv1a64(h, &d.as_secs().to_le_bytes());
+            }
+        }
+    }
+    h = fnv1a64(h, ext.as_bytes());
+    for a in extra {
+        h = fnv1a64(h, a.as_bytes());
+        h = fnv1a64(h, b"\0");
+    }
+    h = fnv1a64(h, text.as_bytes());
+    format!("{h:016x}-{}", text.len())
+}
+
+fn cache_get(dir: &Path, key: &str, ttl: std::time::Duration) -> Option<String> {
+    let path = dir.join(format!("{key}.out"));
+    let md = fs::metadata(&path).ok()?;
+    let age = md.modified().ok()?.elapsed().ok()?;
+    if age > ttl {
+        let _ = fs::remove_file(&path);
+        return None;
+    }
+    fs::read_to_string(&path).ok()
+}
+
+fn cache_put(dir: &Path, key: &str, text: &str) {
+    if fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let _ = fs::write(dir.join(format!("{key}.out")), text.as_bytes());
+    prune_cache(dir);
+}
+
+/// Drop stale entries now and then so the cache directory cannot grow without bound.
+fn prune_cache(dir: &Path) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    let mut entries: Vec<(PathBuf, std::time::SystemTime)> = Vec::new();
+    for e in rd.flatten() {
+        let Ok(md) = e.metadata() else { continue };
+        if !md.is_file() {
+            continue;
+        }
+        entries.push((e.path(), md.modified().unwrap_or(UNIX_EPOCH)));
+    }
+    if entries.len() <= 256 {
+        return;
+    }
+    entries.sort_by_key(|(_, m)| *m);
+    for (path, _) in entries.iter().take(entries.len() - 128) {
+        let _ = fs::remove_file(path);
+    }
+}
+
 fn main() {
     // Return a code rather than calling process::exit: exiting early skips TempFile's Drop and
     // leaves the temporary file behind in the user's project
@@ -472,6 +570,51 @@ fn real_main() -> i32 {
         return 0;
     }
 
+    // 2c. Result cache: identical (binary, arguments, extension, text) within the TTL skips vize
+    //     entirely, which is the only way to "not launch vize again" — `vize fmt` is a one-shot
+    //     CLI with no server mode, so there is no process that could stay warm.
+    let ttl_secs = match args.cache_ttl {
+        Some(s) => s,
+        None => env::var("VIZE_FMT_BRIDGE_CACHE_TTL")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(DEFAULT_CACHE_TTL_SECS),
+    };
+    let cache_enabled = !args.no_cache && ttl_secs > 0;
+    let cache_dir = if cache_enabled {
+        let base = match &args.cache_dir {
+            Some(d) => d.clone(),
+            None => tmpdir_candidates(args.tmpdir.as_deref(), &dir)
+                .into_iter()
+                .next()
+                .map(|(d, _)| d)
+                .unwrap_or_else(|| dir.clone()),
+        };
+        Some(base.join("vize-fmt-cache"))
+    } else {
+        None
+    };
+
+    let key_exe = vize_candidates(&args.exe)
+        .into_iter()
+        .find(|p| p.is_absolute() && p.exists())
+        .unwrap_or_else(|| PathBuf::from("vize"));
+    let key = cache_key(&key_exe, &ext, &extra, &input);
+
+    if let Some(cd) = &cache_dir {
+        if let Some(hit) = cache_get(cd, &key, std::time::Duration::from_secs(ttl_secs)) {
+            if args.timing {
+                eprintln!(
+                    "vize-fmt-bridge: cache=hit ttl={}s dir={} (vize not launched)",
+                    ttl_secs,
+                    cd.display()
+                );
+            }
+            let _ = io::stdout().write_all(hit.as_bytes());
+            return 0;
+        }
+    }
+
     // 3. Write the scratch file. `vize fmt` needs a real path, but it discovers project config
     //    from the working directory, so the file may live anywhere — prefer a RAM-backed directory
     //    so the buffer never has to touch the disk (matters on spinning disks).
@@ -539,18 +682,22 @@ fn real_main() -> i32 {
 
     if args.timing {
         eprintln!(
-            "vize-fmt-bridge: scratch in {} ({}) write={:.1}ms vize={:.1}ms read={:.1}ms total={:.1}ms",
+            "vize-fmt-bridge: cache={} ttl={}s scratch in {} ({}) write={:.1}ms vize={:.1}ms read={:.1}ms",
+            if cache_dir.is_some() { "miss" } else { "off" },
+            ttl_secs,
             tmp.path.parent().map(|p| p.display().to_string()).unwrap_or_default(),
             tmp_label,
             write_elapsed.as_secs_f64() * 1000.0,
             run_elapsed.as_secs_f64() * 1000.0,
             read_elapsed.as_secs_f64() * 1000.0,
-            (write_elapsed + run_elapsed + read_elapsed).as_secs_f64() * 1000.0,
         );
     }
 
     match result {
         Ok(text) => {
+            if let Some(cd) = &cache_dir {
+                cache_put(cd, &key, &text);
+            }
             let _ = io::stdout().write_all(text.as_bytes());
             0
         }

@@ -49,6 +49,9 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | `--no-config` / `-NoConfig` | 只装二进制 |
 | `--dry-run` / `-DryRun` | 只打印改动 |
 | `--replace-eslint` / `-ReplaceEslint` | 顺带给 `Vue.js` 关掉 ESLint |
+| `--update` / `-Update` | 有新版本才升级（这本来也是默认行为） |
+| `--force` / `-Force` | 版本相同也强制重装 |
+| `--check` / `-Check` | 只打印已装版本与最新版本 |
 
 发布资产命名（每个都带 `.sha256`）：
 `vize-fmt-bridge-{x86_64,aarch64}-unknown-linux-gnu.tar.gz`、
@@ -83,6 +86,10 @@ vize-fmt-bridge --path a.ts --print-args
 | `-- <args...>` | 其余参数原样透传给 `vize fmt` |
 | `--tmpdir <dir>` | 临时文件放哪（默认 Linux 用 tmpfs，其余平台用系统临时目录；`$VIZE_FMT_BRIDGE_TMPDIR` 可全局设置） |
 | `--timing` | 把各阶段耗时（写 / vize / 读）打到 stderr |
+| `--cache-ttl <sec>` | 相同输入在这么多秒内直接复用结果（默认 60，0 关闭） |
+| `--no-cache` | 完全不读写结果缓存 |
+| `--cache-dir <dir>` | 缓存目录（默认 `<临时文件目录>/vize-fmt-cache`） |
+| `-V`, `--version` | 打印 bridge 版本 |
 
 ## 行为约定
 
@@ -93,6 +100,23 @@ vize-fmt-bridge --path a.ts --print-args
 - 非 UTF-8 输入原样回吐。
 - 成功/失败都不留临时文件（`Drop` 里清理；提前 `process::exit` 会跳过析构，所以退出码是
   返回值而不是直接 exit）。
+
+## 重复格式化 / “热启动”
+
+`vize fmt` 是一次性 CLI：没有 stdin 模式，也没有常驻/服务模式（查过二进制，`vize fmt --help` 里没有这类开关），
+所以两次格式化之间没有任何进程可以“保活”。Vize 唯一常驻的是 `vize lsp`，而它的 `textDocument/formatting`
+只覆盖 `.vue`——对 `.ts` 返回 0 个 edit，对 `.tsx` 返回的 edit 会把 JSX 拆坏。
+
+本工具的做法是**结果缓存**：当 vize 可执行文件本身、参数、扩展名、文本全部一致时，直接复用上次的结果，
+完全不启动 vize。有效期就是 TTL：
+
+* 默认 **60 秒**（`--cache-ttl <秒>`、`$VIZE_FMT_BRIDGE_CACHE_TTL`，`0` 关闭）
+* 缓存与临时文件同目录，Linux 上落在 **tmpfs（内存）**，其它平台在系统临时目录；过期条目会被清理，
+  目录上限约 256 条
+* `--no-cache` 完全关闭，`--cache-dir` 换位置
+
+本机实测：未命中约 280 ms（启动 vize），命中只有进程启动的 ~0.2 ms 级别；连续 3 次格式化同一份内容
+从 ~880 ms 降到 197 ms。文本一改就必然未命中，所以只有“内容没变的重复格式化”是免费的。
 
 ## 临时文件放在哪
 

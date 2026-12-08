@@ -31,6 +31,9 @@ TARGET=""
 NO_CONFIG=0
 DRY_RUN=0
 REPLACE_ESLINT=0
+FORCE=0
+CHECK=0
+RELEASE_JSON=""
 
 info()  { printf '\033[36m[vize-bridge]\033[0m %s\n' "$*"; }
 ok()    { printf '\033[32m[vize-bridge]\033[0m %s\n' "$*"; }
@@ -55,6 +58,9 @@ Options:
   --no-config        install the binary only, leave Zed alone
   --dry-run          print the changes without writing anything
   --replace-eslint   also drop ESLint from the Vue.js language servers
+  --update           upgrade if a newer release exists (default behaviour, kept for scripts)
+  --force            reinstall even when the installed version already matches
+  --check            print installed vs latest and exit (no download, no config changes)
   -h, --help         show this help
 EOF
 }
@@ -70,6 +76,9 @@ while [ $# -gt 0 ]; do
         --no-config) NO_CONFIG=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         --replace-eslint) REPLACE_ESLINT=1; shift ;;
+        --update) shift ;;                # same as a normal run: only downloads when the tag differs
+        --force) FORCE=1; shift ;;
+        --check) CHECK=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) fail "unknown argument: $1 (see --help)" ;;
     esac
@@ -119,12 +128,31 @@ BIN_PATH="$PREFIX/$BIN"
 info "target: $TARGET"
 info "install dir: $PREFIX"
 
-# ---------------- 2. fetch the binary ----------------
+# ---------------- 2. resolve versions, then fetch the binary ----------------
+VERSION_FILE="$PREFIX/VERSION"
+
 api_url() {
     if [ "$VERSION" = "latest" ]; then
         echo "https://api.github.com/repos/$REPO/releases/latest"
     else
         echo "https://api.github.com/repos/$REPO/releases/tags/$VERSION"
+    fi
+}
+
+# v0.1.0 and 0.1.0 compare equal
+norm_ver() { printf '%s' "${1#v}"; }
+
+# Parse the tag out of the release JSON (stdin); `latest` asks the API for it.
+tag_from_json() {
+    grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' \
+        | head -n1 | sed 's/.*"\([^"]*\)"$/\1/'
+}
+
+installed_tag() {
+    if [ -f "$VERSION_FILE" ]; then
+        head -n1 "$VERSION_FILE"
+    elif [ -x "$BIN_PATH" ]; then
+        "$BIN_PATH" --version 2>/dev/null | awk '{print "v" $2}'
     fi
 }
 
@@ -134,18 +162,17 @@ install_binary() {
         info "using local file: $FROM_FILE"
         cp "$FROM_FILE" "$BIN_PATH"
     else
-        json=$(curl -fsSL -H 'User-Agent: vize-fmt-bridge-installer' "$(api_url)") \
-            || fail "could not fetch release info ($VERSION); the repo may not have a release yet"
+        json=$RELEASE_JSON
         url=$(printf '%s' "$json" \
             | grep -o "\"browser_download_url\"[[:space:]]*:[[:space:]]*\"[^\"]*/${ASSET}\"" \
             | head -n1 | sed 's/.*"\(https[^"]*\)"$/\1/')
-        [ -n "$url" ] || fail "release $VERSION has no $ASSET (pass --target for another platform, or publish a build first)"
+        [ -n "$url" ] || fail "release $TAG has no $ASSET (pass --target for another platform, or publish a build first)"
 
         tmpd=$(mktemp -d)
         # curl/tar are native binaries on MSYS and cannot open /tmp/... paths
         tmpd_host=$(to_host_path "$tmpd")
         trap 'rm -rf "$tmpd"' EXIT
-        info "downloading $ASSET ($VERSION)"
+        info "downloading $ASSET ($TAG)"
         curl -fsSL -o "$tmpd_host/$ASSET" "$url" || fail "download failed: $url"
 
         sha_url=$(printf '%s' "$json" \
@@ -175,12 +202,52 @@ install_binary() {
     chmod +x "$BIN_PATH"
 }
 
+TAG=""
+if [ -z "$FROM_FILE" ]; then
+    # Fetch once into a global: `TAG=$(remote_tag)` would run in a subshell and lose RELEASE_JSON.
+    RELEASE_JSON=$(curl -fsSL -H 'User-Agent: vize-fmt-bridge-installer' "$(api_url)") \
+        || fail "could not fetch release info ($VERSION); the repo may not have a release yet"
+    if [ "$VERSION" = "latest" ]; then
+        TAG=$(printf '%s' "$RELEASE_JSON" | tag_from_json)
+        [ -n "$TAG" ] || fail "could not determine the latest release tag"
+    else
+        TAG="$VERSION"
+    fi
+fi
+CUR=$(installed_tag || true)
+
+if [ "$CHECK" = "1" ]; then
+    printf 'installed : %s\n' "${CUR:-none}"
+    printf 'latest    : %s\n' "${TAG:-unknown (local build)}"
+    if [ -z "$TAG" ]; then
+        exit 0
+    fi
+    if [ -n "$CUR" ] && [ "$(norm_ver "$CUR")" = "$(norm_ver "$TAG")" ]; then
+        echo "status    : up to date"
+    else
+        echo "status    : update available"
+    fi
+    exit 0
+fi
+
+NEED_INSTALL=1
+if [ -z "$FROM_FILE" ] && [ "$FORCE" = "0" ] && [ -n "$CUR" ] \
+    && [ "$(norm_ver "$CUR")" = "$(norm_ver "$TAG")" ]; then
+    NEED_INSTALL=0
+    ok "already at $TAG, nothing to download"
+fi
+
 if [ "$DRY_RUN" = "1" ]; then
-    info "[dry-run] would install to $BIN_PATH"
-else
+    if [ "$NEED_INSTALL" = "1" ]; then
+        info "[dry-run] would install ${TAG:-local build} into $BIN_PATH"
+    else
+        info "[dry-run] $BIN_PATH is already at $TAG"
+    fi
+elif [ "$NEED_INSTALL" = "1" ]; then
     mkdir -p "$PREFIX"
     install_binary
-    ok "installed $BIN_PATH"
+    printf '%s\n' "${TAG:-local}" > "$VERSION_FILE"
+    ok "installed $BIN_PATH (${TAG:-local build})"
 fi
 
 # ---------------- 3. locate vize ----------------
@@ -441,6 +508,7 @@ fi
 echo
 ok "done"
 printf '  binary    : %s\n' "$BIN_PATH"
+printf '  version   : %s\n' "$(installed_tag 2>/dev/null || echo unknown)"
 if [ "$NO_CONFIG" = "0" ]; then
     printf '  zed conf  : %s\n' "$SETTINGS"
     printf '  vize      : %s\n' "$VIZE"

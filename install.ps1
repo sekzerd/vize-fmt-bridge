@@ -32,7 +32,13 @@ param(
     [switch]$NoConfig,
     [string]$FromFile,
     [switch]$DryRun,
-    [switch]$ReplaceEslint
+    [switch]$ReplaceEslint,
+    # Upgrade only when a different release is published (the default behaviour; kept for scripts)
+    [switch]$Update,
+    # Reinstall even when the installed version already matches
+    [switch]$Force,
+    # Report installed vs latest and exit without touching anything
+    [switch]$Check
 )
 
 $ErrorActionPreference = "Stop"
@@ -89,9 +95,56 @@ function Save-Asset($release, [string]$name, [string]$dest) {
     }
 }
 
+$VersionFile = Join-Path $Prefix "VERSION"
+
+function Get-InstalledTag {
+    if (Test-Path $VersionFile) { return [string]((Get-Content $VersionFile -Raw)).Trim() }
+    if (Test-Path $ExePath) {
+        try {
+            $out = & $ExePath --version 2>$null
+            if ($out -match '(\d+\.\d+\.\d+)') { return "v" + $Matches[1] }
+        } catch { }
+    }
+    return ""
+}
+
+function Normalize-Ver([string]$v) { return ($v -replace '^v', '') }
+
+$release = $null
+$Tag = ""
+if (-not $FromFile) {
+    $release = Get-Release $Version
+    $Tag = [string]$release.tag_name
+}
+$Installed = Get-InstalledTag
+
+if ($Check) {
+    Write-Host ("installed : " + $(if ($Installed) { $Installed } else { "none" }))
+    Write-Host ("latest    : " + $(if ($Tag) { $Tag } else { "unknown (local build)" }))
+    if ($Tag) {
+        if ($Installed -and (Normalize-Ver $Installed) -eq (Normalize-Ver $Tag)) {
+            Write-Host "status    : up to date"
+        } else {
+            Write-Host "status    : update available"
+        }
+    }
+    exit 0
+}
+
+$NeedInstall = $true
+if (-not $FromFile -and -not $Force -and $Installed -and $Tag -and
+    (Normalize-Ver $Installed) -eq (Normalize-Ver $Tag)) {
+    $NeedInstall = $false
+    Write-Ok ("already at " + $Tag + ", nothing to download")
+}
+
 if ($DryRun) {
-    Write-Info ("[dry-run] would install to " + $ExePath)
-} else {
+    if ($NeedInstall) {
+        Write-Info ("[dry-run] would install " + $(if ($Tag) { $Tag } else { "local build" }) + " to " + $ExePath)
+    } else {
+        Write-Info ("[dry-run] " + $ExePath + " is already at " + $Tag)
+    }
+} elseif ($NeedInstall) {
     New-Item -ItemType Directory -Force -Path $Prefix | Out-Null
     $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("vize-bridge-" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
@@ -101,8 +154,7 @@ if ($DryRun) {
             Write-Info ("using local file: " + $FromFile)
             Copy-Item $FromFile $ExePath -Force
         } else {
-            Write-Info ("downloading " + $Asset + " (" + $Version + ")")
-            $release = Get-Release $Version
+            Write-Info ("downloading " + $Asset + " (" + $Tag + ")")
             $zip = Join-Path $tmp $Asset
             Save-Asset $release $Asset $zip
             Expand-Archive -Path $zip -DestinationPath $tmp -Force
@@ -113,7 +165,9 @@ if ($DryRun) {
     } finally {
         Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
-    Write-Ok ("installed " + $ExePath)
+    $stamp = if ($Tag) { $Tag } else { "local" }
+    [System.IO.File]::WriteAllText($VersionFile, $stamp + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
+    Write-Ok ("installed " + $ExePath + " (" + $stamp + ")")
 }
 
 # ---------------- 3. locate vize ----------------
@@ -279,6 +333,7 @@ if (-not $NoConfig) {
 Write-Host ""
 Write-Ok "done"
 Write-Host ("  binary    : " + $ExePath)
+Write-Host ("  version   : " + $(if (Get-InstalledTag) { Get-InstalledTag } else { "unknown" }))
 if (-not $NoConfig) {
     Write-Host ("  zed conf  : " + $settingsPath)
     Write-Host ("  vize      : " + $VizeExe)

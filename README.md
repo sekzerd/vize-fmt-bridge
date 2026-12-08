@@ -50,6 +50,9 @@ the diff instead. Useful flags:
 | `--no-config` / `-NoConfig` | Install the binary only |
 | `--dry-run` / `-DryRun` | Print what would change |
 | `--replace-eslint` / `-ReplaceEslint` | Also drop ESLint from `Vue.js` language servers |
+| `--update` / `-Update` | Upgrade when a newer release exists (this is also the default behaviour) |
+| `--force` / `-Force` | Reinstall even when the installed version already matches |
+| `--check` / `-Check` | Print installed vs latest and exit |
 
 Binaries are published per target with matching `.sha256` files:
 `vize-fmt-bridge-{x86_64,aarch64}-unknown-linux-gnu.tar.gz`,
@@ -84,6 +87,10 @@ vize-fmt-bridge --path a.ts --print-args
 | `-- <args...>` | Pass all remaining arguments through to `vize fmt` |
 | `--tmpdir <dir>` | Where the scratch file goes (default: tmpfs on Linux, else the OS temp dir; `$VIZE_FMT_BRIDGE_TMPDIR` sets it globally) |
 | `--timing` | Print per-phase timings (write / vize / read) to stderr |
+| `--cache-ttl <secs>` | Reuse a formatting result for identical input this long (default 60, 0 disables) |
+| `--no-cache` | Never read or write the result cache |
+| `--cache-dir <dir>` | Where cached results live (default: `<scratch dir>/vize-fmt-cache`) |
+| `-V`, `--version` | Print the bridge version |
 
 ## Behavior
 
@@ -97,6 +104,26 @@ vize-fmt-bridge --path a.ts --print-args
 - No temporary file is left behind, whether formatting succeeds or fails (cleanup happens in `Drop`;
   calling `process::exit` early would skip destructors, which is why the exit code is a return value
   rather than a direct exit).
+
+## Repeated formatting / "warm start"
+
+`vize fmt` is a one-shot CLI: it has no stdin mode and no server mode (checked against the binary —
+`vize fmt --help` offers no such flag), so nothing can be kept resident between formats. The only
+resident thing Vize ships is `vize lsp`, and its `textDocument/formatting` covers `.vue` only — on a
+`.ts` document it returns zero edits and on `.tsx` it emits edits that break the JSX.
+
+What the bridge does instead: a **result cache**. A formatted result is reused, without launching
+vize at all, when the binary identity, the arguments, the extension and the text are all identical,
+for as long as the TTL allows:
+
+* default TTL: **60 seconds** (`--cache-ttl <secs>`, `$VIZE_FMT_BRIDGE_CACHE_TTL`, `0` disables)
+* the cache lives next to the scratch file, i.e. in **RAM on Linux** (tmpfs) and in the OS temp dir
+  elsewhere; entries older than the TTL are pruned, and the directory is capped at ~256 entries
+* `--no-cache` opts out entirely; `--cache-dir` relocates it
+
+Measured here: a miss costs the usual ~280 ms (vize process), a hit ~0.2 ms plus process start, and
+3 back-to-back formats of the same buffer took 197 ms instead of ~880 ms. Edits still miss — only
+repeat formats of unchanged content are free.
 
 ## Where the scratch file goes
 
