@@ -282,6 +282,15 @@ VIZE=""
 if [ "$NO_CONFIG" = "0" ]; then
     VIZE=$(find_vize) || exit 1
     ok "vize: $VIZE"
+    # Keep the bridge pointed at the same vize Zed is configured to use; it reads this file when
+    # neither --exe nor $VIZE_PATH is set (so it works without vize being on PATH).
+    if [ "$DRY_RUN" = "1" ]; then
+        info "[dry-run] would write $PREFIX/vize.path -> $VIZE"
+    else
+        mkdir -p "$PREFIX"
+        printf '%s\n' "$VIZE" > "$PREFIX/vize.path"
+        info "wrote $PREFIX/vize.path"
+    fi
 fi
 
 # ---------------- 4. patch Zed's settings ----------------

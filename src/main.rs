@@ -26,8 +26,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-const DEFAULT_EXE: &str = r"D:\SDK\vize\vize.exe";
-
 /// How long a formatted result stays reusable, in seconds (see `--cache-ttl`).
 const DEFAULT_CACHE_TTL_SECS: u64 = 60;
 
@@ -61,7 +59,8 @@ fn usage() -> &'static str {
      OPTIONS:\n\
      \x20 --path <file>   buffer path; its extension and directory are used (best paired with Zed's {buffer_path})\n\
      \x20 --ext <ext>     extension to use when the buffer has no path (ts/tsx/jsx/js/vue/...)\n\
-     \x20 --exe <path>    vize executable (defaults to $VIZE_PATH, then `vize` on PATH, then D:\\SDK\\vize\\vize.exe)\n\
+     \x20 --exe <path>    vize executable (defaults to $VIZE_PATH, then the vize.path file next to this\n\
+     \x20                 binary, then `vize` on PATH)\n\
      \x20 --strict        exit with a non-zero code when vize fails (default: echo input unchanged and exit 0)\n\
      \x20 --keep-temp     keep the temporary file (debug)\n\
      \x20 --no-prettierrc ignore .prettierrc* and use only defaults + explicit arguments\n\
@@ -156,6 +155,22 @@ impl Drop for TempFile {
     }
 }
 
+/// `vize.path` next to this executable, written by the install scripts so the editor can launch
+/// the bridge with a plain PATH and still find the vize the installer detected.
+fn sidecar_vize() -> Option<PathBuf> {
+    let exe = env::current_exe().ok()?;
+    let file = exe.parent()?.join("vize.path");
+    let text = fs::read_to_string(file).ok()?;
+    let line = text.lines().next()?.trim().trim_matches('"').to_string();
+    if line.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(line))
+    }
+}
+
+/// Where to look for vize, in order: `--exe`, `$VIZE_PATH`, the `vize.path` sidecar, then `vize`
+/// on PATH. Nothing machine-specific is compiled in.
 fn vize_candidates(explicit: &Option<PathBuf>) -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(p) = explicit {
@@ -166,12 +181,22 @@ fn vize_candidates(explicit: &Option<PathBuf>) -> Vec<PathBuf> {
             v.push(PathBuf::from(p));
         }
     }
+    if let Some(p) = sidecar_vize() {
+        v.push(p);
+    }
     v.push(PathBuf::from("vize"));
-    v.push(PathBuf::from(DEFAULT_EXE));
     v
 }
 
-fn run_vize(exe: &Path, dir: &Path, file: &Path, extra: &[String]) -> Result<(), String> {
+/// Distinguishes "the binary could not be launched" (try the next candidate) from "it ran and
+/// failed" (retrying with another binary would just format twice).
+enum RunOutcome {
+    Ok,
+    Failed(String),
+    Unavailable(String),
+}
+
+fn run_vize(exe: &Path, dir: &Path, file: &Path, extra: &[String]) -> RunOutcome {
     let mut cmd = Command::new(exe);
     cmd.arg("fmt").arg("-w");
     for a in extra {
@@ -190,19 +215,20 @@ fn run_vize(exe: &Path, dir: &Path, file: &Path, extra: &[String]) -> Result<(),
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let out = cmd
-        .output()
-        .map_err(|e| format!("failed to launch {}: {e}", exe.display()))?;
+    let out = match cmd.output() {
+        Ok(o) => o,
+        Err(e) => return RunOutcome::Unavailable(format!("failed to launch {}: {e}", exe.display())),
+    };
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!(
+        return RunOutcome::Failed(format!(
             "{} exited with code {:?}: {}",
             exe.display(),
             out.status.code(),
             err.trim().chars().take(400).collect::<String>()
         ));
     }
-    Ok(())
+    RunOutcome::Ok
 }
 
 /// Walk up from `dir` looking for .prettierrc* and return the file that was found
@@ -661,11 +687,16 @@ fn real_main() -> i32 {
     let mut ok = false;
     for exe in vize_candidates(&args.exe) {
         match run_vize(&exe, &dir, &tmp_abs, &extra) {
-            Ok(()) => {
+            RunOutcome::Ok => {
                 ok = true;
                 break;
             }
-            Err(e) => last_err = e,
+            // It ran and failed: another binary would not help, and would format twice.
+            RunOutcome::Failed(e) => {
+                last_err = e;
+                break;
+            }
+            RunOutcome::Unavailable(e) => last_err = e,
         }
     }
     let run_elapsed = t_run.elapsed();

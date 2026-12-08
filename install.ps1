@@ -204,6 +204,17 @@ if (-not $NoConfig) {
     $VizeExe = [string](Find-Vize)
     if (-not $VizeExe) { Fail "could not locate vize" }
     Write-Ok ("vize: " + $VizeExe)
+
+    # Keep the bridge pointed at the same vize Zed is configured to use; it reads this file when
+    # neither --exe nor $env:VIZE_PATH is set (so it works without vize being on PATH).
+    $VizePathFile = Join-Path $Prefix "vize.path"
+    if ($DryRun) {
+        Write-Info ("[dry-run] would write " + $VizePathFile + " -> " + $VizeExe)
+    } else {
+        New-Item -ItemType Directory -Force -Path $Prefix | Out-Null
+        [System.IO.File]::WriteAllText($VizePathFile, $VizeExe + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
+        Write-Info ("wrote " + $VizePathFile)
+    }
 }
 
 # ---------------- 4. patch Zed's settings ----------------

@@ -38,7 +38,11 @@ The installer writes, without overwriting keys you already have (only paths are 
 | `languages.TypeScript` / `TSX` / `JavaScript` | `formatter: { external: vize-fmt-bridge }` |
 
 It backs up `settings.json` before writing and validates the result; `--dry-run` / `-DryRun` prints
-the diff instead. Useful flags:
+the diff instead.
+
+It also writes a `vize.path` file next to the binary holding the detected vize path — the bridge reads
+it when neither `--exe` nor `$VIZE_PATH` is set, so formatting works even when `vize` is not on the
+PATH the editor inherits. Useful flags:
 
 | Flag (sh / ps1) | Meaning |
 | --- | --- |
@@ -79,7 +83,7 @@ vize-fmt-bridge --path a.ts --print-args
 | --- | --- |
 | `--path <file>` | Buffer path. Determines the temporary file's directory (config discovery) and extension |
 | `--ext <ext>` | Extension when `--path` is absent; defaults to `ts` |
-| `--exe <path>` | vize executable; defaults to `$VIZE_PATH` → `vize` on PATH → `D:\SDK\vize\vize.exe` |
+| `--exe <path>` | vize executable; defaults to `$VIZE_PATH` → the `vize.path` file next to this binary (written by the installers) → `vize` on PATH |
 | `--no-prettierrc` | Don't read `.prettierrc*`; use Vize defaults only |
 | `--print-args` | Only print the `vize fmt` arguments that would be executed |
 | `--strict` | Exit with a non-zero code when vize fails (by default the input is echoed unchanged and exit 0) |

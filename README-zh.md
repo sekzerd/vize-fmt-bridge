@@ -37,6 +37,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 写入前自动备份 `settings.json`，写入后校验 JSON；`--dry-run` / `-DryRun` 只预览不落盘。
 
+同时会在二进制旁边写一个 `vize.path`，内容就是探测到的 vize 路径——bridge 在没有 `--exe` / `$VIZE_PATH` 时读它，所以即使用户的 PATH 里没有 `vize`，Zed 拉起的格式化也能找到正确的 vize。
+
 常用参数：
 
 | 参数（sh / ps1） | 含义 |
@@ -78,7 +80,7 @@ vize-fmt-bridge --path a.ts --print-args
 | --- | --- |
 | `--path <file>` | 缓冲区路径。它的目录作为 `cwd` 决定配置发现，扩展名决定 vize 走哪个格式化器 |
 | `--ext <ext>` | 没有 `--path` 时指定扩展名，默认 `ts` |
-| `--exe <path>` | vize 可执行文件；默认 `$VIZE_PATH` → PATH 里的 `vize` → `D:\SDK\vize\vize.exe` |
+| `--exe <path>` | vize 可执行文件；默认 `$VIZE_PATH` → 二进制旁边的 `vize.path`（安装脚本写入）→ PATH 里的 `vize` |
 | `--no-prettierrc` | 不读 `.prettierrc*`，只用 Vize 默认值 |
 | `--print-args` | 只打印将执行的 `vize fmt` 参数 |
 | `--strict` | vize 失败时以非零码退出（默认原样回吐输入、exit 0） |
