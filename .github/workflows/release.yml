@@ -1,0 +1,109 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "发布标签（例如 v0.1.0）"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            archive: tar.gz
+            cross: true
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            archive: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: 安装 cross（aarch64 linux 用）
+        if: matrix.cross
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+
+      - name: 构建
+        shell: bash
+        run: |
+          if [ "${{ matrix.cross }}" = "true" ]; then
+            cross build --release --target ${{ matrix.target }}
+          else
+            cargo build --release --target ${{ matrix.target }}
+          fi
+
+      - name: 打包
+        shell: bash
+        run: |
+          set -euo pipefail
+          NAME="vize-fmt-bridge-${{ matrix.target }}"
+          OUT="dist/$NAME"
+          mkdir -p dist stage
+
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            BIN="target/${{ matrix.target }}/release/vize-fmt-bridge.exe"
+            cp "$BIN" "stage/vize-fmt-bridge.exe"
+            (cd stage && 7z a "../dist/$NAME.zip" vize-fmt-bridge.exe >/dev/null)
+            (cd dist && sha256sum "$NAME.zip" > "$NAME.zip.sha256")
+          else
+            BIN="target/${{ matrix.target }}/release/vize-fmt-bridge"
+            cp "$BIN" "stage/vize-fmt-bridge"
+            chmod +x "stage/vize-fmt-bridge"
+            tar -czf "dist/$NAME.tar.gz" -C stage vize-fmt-bridge
+            if command -v sha256sum >/dev/null 2>&1; then
+              (cd dist && sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256")
+            else
+              (cd dist && shasum -a 256 "$NAME.tar.gz" > "$NAME.tar.gz.sha256")
+            fi
+          fi
+          ls -l dist
+
+      - name: 上传资产
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: 创建 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: dist/*

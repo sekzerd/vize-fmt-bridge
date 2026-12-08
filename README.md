@@ -1,0 +1,138 @@
+# vize-fmt-bridge
+
+English | [简体中文](README-zh.md)
+
+Feed text from `stdin` to [Vize](https://vizejs.dev)'s formatter (`vize fmt`), then write the result
+back to `stdout`.
+
+Why this exists: *external formatters* in editors like Zed / VS Code only understand "stdin in,
+stdout out", while `vize fmt` accepts only file paths or globs (rewriting files in place with `-w`)
+and does not read stdin. This small program (a few tens of KB) creates a temporary file next to the
+buffer, calls `vize fmt -w`, reads the content back, then deletes the file — translating
+`.prettierrc` into Vize formatter arguments along the way.
+
+Zero dependencies, std only.
+
+## Install
+
+One-liners (they download the release asset for your platform, install the binary, then wire it into
+your Zed `settings.json` — detecting your existing `vize` binary and Zed config directory):
+
+```bash
+# macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/sekzerd/vize-fmt-bridge/main/install.sh | bash
+```
+
+```powershell
+# Windows
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+# or: irm https://raw.githubusercontent.com/sekzerd/vize-fmt-bridge/main/install.ps1 | iex
+```
+
+The installer writes, without overwriting keys you already have (only paths are refreshed):
+
+| Key | Value |
+| --- | --- |
+| `lsp.vue-language-server` | `vize lsp`, i.e. Vize replaces `@vue/language-server` |
+| `languages.Vue.js` | `formatter: "language_server"` (Vize formats `.vue` itself) |
+| `languages.TypeScript` / `TSX` / `JavaScript` | `formatter: { external: vize-fmt-bridge }` |
+
+It backs up `settings.json` before writing and validates the result; `--dry-run` / `-DryRun` prints
+the diff instead. Useful flags:
+
+| Flag (sh / ps1) | Meaning |
+| --- | --- |
+| `--version <tag>` / `-Version` | Pin a release (default `latest`) |
+| `--prefix <dir>` / `-Prefix` | Install directory |
+| `--vize <path>` / `-VizePath` | Explicit `vize` binary |
+| `--settings <path>` / `-Settings` | Explicit Zed `settings.json` |
+| `--from-file <path>` / `-FromFile` | Install a local build instead of downloading |
+| `--no-config` / `-NoConfig` | Install the binary only |
+| `--dry-run` / `-DryRun` | Print what would change |
+| `--replace-eslint` / `-ReplaceEslint` | Also drop ESLint from `Vue.js` language servers |
+
+Binaries are published per target with matching `.sha256` files:
+`vize-fmt-bridge-{x86_64,aarch64}-unknown-linux-gnu.tar.gz`,
+`vize-fmt-bridge-{x86_64,aarch64}-apple-darwin.tar.gz`,
+`vize-fmt-bridge-x86_64-pc-windows-msvc.zip`.
+
+## Usage
+
+```bash
+# Recommended: derive the directory and extension from the buffer path (Zed's {buffer_path})
+vize-fmt-bridge --path /path/to/file.ts < file.ts > out.ts
+
+# Without a path, pass the extension manually
+vize-fmt-bridge --ext tsx < in.tsx
+
+# Pass vize arguments explicitly (overrides same-named entries derived from .prettierrc)
+vize-fmt-bridge --path a.ts -- --tab-width=2 --semi=true
+
+# Debug: print the final vize command line without actually formatting
+vize-fmt-bridge --path a.ts --print-args
+```
+
+| Option | Description |
+| --- | --- |
+| `--path <file>` | Buffer path. Determines the temporary file's directory (config discovery) and extension |
+| `--ext <ext>` | Extension when `--path` is absent; defaults to `ts` |
+| `--exe <path>` | vize executable; defaults to `$VIZE_PATH` → `vize` on PATH → `D:\SDK\vize\vize.exe` |
+| `--no-prettierrc` | Don't read `.prettierrc*`; use Vize defaults only |
+| `--print-args` | Only print the `vize fmt` arguments that would be executed |
+| `--strict` | Exit with a non-zero code when vize fails (by default the input is echoed unchanged and exit 0) |
+| `--keep-temp` | Keep the temporary file so you can see exactly what vize received |
+| `-- <args...>` | Pass all remaining arguments through to `vize fmt` |
+
+## Behavior
+
+- **The temporary file lives in the target file's directory** (named `vize-fmt-<pid>-<nanos>.<ext>`),
+  so the `vue:` settings in `vite.config.*`, `tsconfig.json`, and ignore rules match those of the
+  real file.
+- **Failures pass input through**: if vize can't be found, vize errors, or the file can't be read
+  back, the input is written to stdout unchanged with `exit 0`, so the editor never loses content;
+  the reason goes to stderr. Only `--strict` turns failures into a non-zero exit code.
+- Non-UTF-8 input is echoed back unchanged.
+- No temporary file is left behind, whether formatting succeeds or fails (cleanup happens in `Drop`;
+  calling `process::exit` early would skip destructors, which is why the exit code is a return value
+  rather than a direct exit).
+
+## `.prettierrc` translation
+
+Searches upward from the buffer directory for `.prettierrc`, `.prettierrc.json`, `.prettierrc.yaml`,
+`.prettierrc.yml`, `.prettierrc.json5`, parses them as flat `key: value` (handles both JSON and
+YAML), and maps them to Vize CLI arguments:
+
+`singleQuote` `jsxSingleQuote` `semi` `useTabs` `bracketSpacing` `bracketSameLine`
+`printWidth` `tabWidth` `quoteProps` `trailingComma` `arrowParens` `endOfLine`
+
+Other keys (`plugins`, `overrides`, nested objects, etc.) are ignored.
+
+Note that Vize's resolution of **duplicate arguments** is unreliable (in practice
+`--no-semi --semi=true` still yields no-semi), so a key passed explicitly removes the same-named
+entry derived from `.prettierrc` entirely, leaving only one copy.
+
+## Zed configuration
+
+```jsonc
+"languages": {
+  "TypeScript": {
+    "formatter": {
+      "external": {
+        "command": "E:/Code/RS/vize-fmt-bridge/target/release/vize-fmt-bridge.exe",
+        "arguments": ["--path", "{buffer_path}"],
+      },
+    },
+  },
+  // Same for TSX / JavaScript
+}
+```
+
+`.vue` doesn't need it: Vize's language server provides `documentFormatting` itself, so
+`"formatter": "language_server"` is enough.
+
+## Build and test
+
+```bash
+cargo build --release   # target/release/vize-fmt-bridge.exe
+cargo test              # .prettierrc parsing / argument merging / kebab conversion
+```

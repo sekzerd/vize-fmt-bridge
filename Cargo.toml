@@ -1,0 +1,14 @@
+[package]
+name = "vize-fmt-bridge"
+version = "0.1.0"
+edition = "2021"
+description = "stdin -> stdout formatter shim that routes buffer text through `vize fmt`"
+license = "MIT"
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+panic = "abort"

@@ -1,0 +1,287 @@
+﻿<#
+.SYNOPSIS
+    Install vize-fmt-bridge from a GitHub release and wire it into Zed's formatting and
+    Vue language-server configuration.
+
+.DESCRIPTION
+    * downloads the release asset for this machine's architecture (.zip); verifies .sha256 when present
+    * installs into %LOCALAPPDATA%\Programs\vize-fmt-bridge (override with -Prefix)
+    * locates the local vize.exe (native exe on PATH / common install locations)
+    * locates Zed's settings.json (%APPDATA%\Zed\settings.json)
+    * writes: lsp.vue-language-server     -> vize lsp
+              languages.Vue.js            -> Vize formats .vue itself
+              languages.TypeScript/TSX/JavaScript -> vize-fmt-bridge as external formatter
+    Keys you already have are never replaced, only their paths are refreshed.
+    The file is backed up before writing and validated afterwards.
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File install.ps1
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File install.ps1 -Version v0.1.0 -DryRun
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File install.ps1 -FromFile .\dist\vize-fmt-bridge.exe -NoConfig
+#>
+[CmdletBinding()]
+param(
+    [string]$Version = "latest",
+    [string]$Prefix,
+    [string]$VizePath,
+    [string]$Settings,
+    [switch]$NoConfig,
+    [string]$FromFile,
+    [switch]$DryRun,
+    [switch]$ReplaceEslint
+)
+
+$ErrorActionPreference = "Stop"
+$Repo    = "sekzerd/vize-fmt-bridge"
+$BinName = "vize-fmt-bridge"
+
+function Write-Info($m)  { Write-Host "[vize-bridge] $m" -ForegroundColor Cyan }
+function Write-Ok($m)    { Write-Host "[vize-bridge] $m" -ForegroundColor Green }
+function Write-Warn2($m) { Write-Host "[vize-bridge] $m" -ForegroundColor Yellow }
+function Fail($m) { Write-Host "[vize-bridge] error: $m" -ForegroundColor Red; exit 1 }
+
+# ---------------- 1. target platform ----------------
+switch ($env:PROCESSOR_ARCHITECTURE) {
+    "AMD64" { $arch = "x86_64" }
+    "ARM64" { $arch = "aarch64" }
+    default { Fail "unsupported architecture: $env:PROCESSOR_ARCHITECTURE" }
+}
+$Target = $arch + "-pc-windows-msvc"
+$Asset  = $BinName + "-" + $Target + ".zip"
+
+if (-not $Prefix) { $Prefix = Join-Path $env:LOCALAPPDATA ("Programs\" + $BinName) }
+$ExePath = Join-Path $Prefix ($BinName + ".exe")
+
+Write-Info ("target: " + $Target)
+Write-Info ("install dir: " + $Prefix)
+
+# ---------------- 2. fetch the binary ----------------
+function Get-Release([string]$ver) {
+    $api = if ($ver -eq "latest") {
+        "https://api.github.com/repos/$Repo/releases/latest"
+    } else {
+        "https://api.github.com/repos/$Repo/releases/tags/$ver"
+    }
+    return Invoke-RestMethod -Uri $api -Headers @{ "User-Agent" = "vize-fmt-bridge-installer" }
+}
+
+function Save-Asset($release, [string]$name, [string]$dest) {
+    $asset = $release.assets | Where-Object { $_.name -eq $name }
+    if (-not $asset) {
+        $have = ($release.assets | ForEach-Object { $_.name }) -join ", "
+        Fail ("release " + $release.tag_name + " has no " + $name + ". Available assets: " + $have)
+    }
+    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $dest -UseBasicParsing
+
+    $shaAsset = $release.assets | Where-Object { $_.name -eq ($name + ".sha256") }
+    if ($shaAsset) {
+        $shaFile = $dest + ".sha256"
+        Invoke-WebRequest -Uri $shaAsset.browser_download_url -OutFile $shaFile -UseBasicParsing
+        $expect = (([string](Get-Content $shaFile -Raw)) -split "\s+")[0].ToLower()
+        $actual = (Get-FileHash $dest -Algorithm SHA256).Hash.ToLower()
+        Remove-Item $shaFile -ErrorAction SilentlyContinue
+        if ($expect -ne $actual) { Fail ("sha256 mismatch (expected " + $expect + ", got " + $actual + ")") }
+        Write-Ok "sha256 verified"
+    }
+}
+
+if ($DryRun) {
+    Write-Info ("[dry-run] would install to " + $ExePath)
+} else {
+    New-Item -ItemType Directory -Force -Path $Prefix | Out-Null
+    $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("vize-bridge-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+    try {
+        if ($FromFile) {
+            if (-not (Test-Path $FromFile)) { Fail ("not found: " + $FromFile) }
+            Write-Info ("using local file: " + $FromFile)
+            Copy-Item $FromFile $ExePath -Force
+        } else {
+            Write-Info ("downloading " + $Asset + " (" + $Version + ")")
+            $release = Get-Release $Version
+            $zip = Join-Path $tmp $Asset
+            Save-Asset $release $Asset $zip
+            Expand-Archive -Path $zip -DestinationPath $tmp -Force
+            $found = Get-ChildItem -Path $tmp -Filter ($BinName + ".exe") -Recurse -File | Select-Object -First 1
+            if (-not $found) { Fail ("archive does not contain " + $BinName + ".exe") }
+            Copy-Item $found.FullName $ExePath -Force
+        }
+    } finally {
+        Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Ok ("installed " + $ExePath)
+}
+
+# ---------------- 3. locate vize ----------------
+function Find-Vize {
+    if ($VizePath) {
+        if (-not (Test-Path $VizePath)) { Fail ("-VizePath points at a missing file: " + $VizePath) }
+        return [string](Resolve-Path $VizePath).Path
+    }
+    # Only native exes count: npm's vize.cmd shim cannot be spawned as a language server by Zed.
+    $cmd = Get-Command "vize.exe" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd -and $cmd.Source) { return [string]$cmd.Source }
+
+    $candidates = @(
+        (Join-Path $env:LOCALAPPDATA "Programs\vize\vize.exe"),
+        (Join-Path $env:LOCALAPPDATA "vize\vize.exe"),
+        (Join-Path $HOME ".vize\bin\vize.exe"),
+        "C:\Program Files\vize\vize.exe",
+        "D:\SDK\vize\vize.exe"
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path $c) { return [string](Resolve-Path $c).Path }
+    }
+
+    $shim = Get-Command "vize" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($shim -and $shim.Source) {
+        Fail ("found " + $shim.Source + ", but that is npm's .cmd shim and Zed cannot use it to " +
+              "start a language server; point -VizePath at a native vize.exe instead.")
+    }
+    Fail "no vize binary found. Install the Vize CLI (https://vizejs.dev) or pass -VizePath."
+}
+
+$VizeExe = ""
+if (-not $NoConfig) {
+    $VizeExe = [string](Find-Vize)
+    if (-not $VizeExe) { Fail "could not locate vize" }
+    Write-Ok ("vize: " + $VizeExe)
+}
+
+# ---------------- 4. patch Zed's settings ----------------
+function To-ZedPath([string]$p) { return ([string]$p).Replace('\', '/') }
+
+function Test-Jsonc([string]$text) {
+    $s = [regex]::Replace($text, '(?m)^\s*//.*$', '')
+    $s = [regex]::Replace($s, ',(\s*[}\]])', '$1')
+    try { $null = $s | ConvertFrom-Json; return $true } catch { return $false }
+}
+
+# Attach lines (each carrying its own relative indent) under the top-level "key": { ... };
+# when the key does not exist, create it just before the root object's closing brace.
+function Add-TopLevelBlock([string]$text, [string]$key, [string[]]$lines) {
+    $m = [regex]::Match($text, '(?m)^(\s*)"' + $key + '"\s*:\s*\{\s*$')
+    if ($m.Success) {
+        $base = $m.Groups[1].Value + "  "
+        $body = ($lines | ForEach-Object { $base + [string]$_ }) -join "`r`n"
+        return [string]($text.Insert($m.Index + $m.Length, "`r`n" + $body))
+    }
+
+    $tail = [regex]::Match($text, '(?s)\}(\s*)$')
+    if (-not $tail.Success) { return "" }
+
+    $before = $text.Substring(0, $tail.Index).TrimEnd()
+    if ($before.Length -gt 0 -and -not $before.EndsWith(",") -and -not $before.EndsWith("{")) {
+        $before = $before + ","
+    }
+    $inner = @('  "' + $key + '": {')
+    $inner += ($lines | ForEach-Object { "    " + [string]$_ })
+    $inner += '  }'
+    return [string]($before + "`r`n" + ($inner -join "`r`n") + "`r`n" + $tail.Value)
+}
+
+if (-not $NoConfig) {
+    $settingsPath = if ($Settings) { $Settings } else { Join-Path $env:APPDATA "Zed\settings.json" }
+    $settingsExists = Test-Path $settingsPath
+    if (-not $settingsExists) {
+        if ($DryRun) {
+            Write-Info ("[dry-run] " + $settingsPath + " does not exist yet; it would be created")
+        } else {
+            Write-Warn2 ($settingsPath + " not found; creating it")
+            New-Item -ItemType Directory -Force -Path (Split-Path $settingsPath) | Out-Null
+            [System.IO.File]::WriteAllText($settingsPath, "{`r`n}`r`n", (New-Object System.Text.UTF8Encoding($false)))
+            $settingsExists = $true
+        }
+    }
+
+    $original = if ($settingsExists) { [string](Get-Content -Path $settingsPath -Raw -Encoding utf8) } else { "{`r`n}`r`n" }
+    if (-not $original -or -not $original.Trim()) { $original = "{`r`n}`r`n" }
+    $text = $original
+
+    $bridge = To-ZedPath $ExePath
+    $vize   = To-ZedPath $VizeExe
+
+    # 4a. refresh paths in place (so moving the install dir is fixed by re-running)
+    $text = [regex]::Replace($text, '("command"\s*:\s*")[^"]*vize-fmt-bridge[^"]*(")', ('${1}' + $bridge + '${2}'))
+    $text = [regex]::Replace($text, '("vue-language-server"[\s\S]{0,600}?"path"\s*:\s*")[^"]*(")', ('${1}' + $vize + '${2}'))
+
+    # 4b. lsp.vue-language-server
+    if ($text -notmatch '"vue-language-server"') {
+        $lines = @(
+            '"vue-language-server": {',
+            '  // Vize LSP replaces @vue/language-server',
+            ('  "binary": {{ "path": "{0}", "arguments": ["lsp"] }},' -f $vize),
+            '  "initialization_options": { "editor": true, "ecosystem": true, "lint": true, "typecheck": true },',
+            '},'
+        )
+        $new = Add-TopLevelBlock $text "lsp" $lines
+        if ($new) { $text = $new } else { Write-Warn2 'unexpected settings.json structure; skipped the LSP block' }
+    }
+
+    # 4c. languages.*
+    $langLines = New-Object System.Collections.Generic.List[string]
+
+    if ($text -notmatch '"Vue\.js"\s*:') {
+        $langLines.Add('"Vue.js": {')
+        if ($ReplaceEslint) {
+            $langLines.Add('  "language_servers": ["vue-language-server", "!eslint", "..."],')
+        }
+        $langLines.Add('  "formatter": "language_server",')
+        $langLines.Add('},')
+    }
+
+    foreach ($lang in @("TypeScript", "TSX", "JavaScript")) {
+        if ($text -match ('"' + $lang + '"\s*:\s*\{')) { continue }
+        $langLines.Add('"' + $lang + '": {')
+        $langLines.Add('  "formatter": {')
+        $langLines.Add('    "external": {')
+        $langLines.Add(('      "command": "{0}",' -f $bridge))
+        $langLines.Add('      "arguments": ["--path", "{buffer_path}"],')
+        $langLines.Add('    }')
+        $langLines.Add('  }')
+        $langLines.Add('},')
+    }
+
+    if ($langLines.Count -gt 0) {
+        $new = Add-TopLevelBlock $text "languages" $langLines.ToArray()
+        if ($new) { $text = $new } else { Write-Warn2 'unexpected settings.json structure; skipped the language block' }
+    }
+
+    if ($text -ne $original) {
+        if (-not (Test-Jsonc $text)) {
+            Write-Host "----- generated content (validation failed) -----" -ForegroundColor DarkGray
+            Write-Host $text
+            Write-Host "----- end -----" -ForegroundColor DarkGray
+            Fail "generated settings are not valid JSON(C); nothing was written"
+        }
+        $backup = $settingsPath + ".bak-vize-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+        if ($DryRun) {
+            Write-Info ("[dry-run] would write " + $settingsPath + " (backup would go to " + $backup + ")")
+            Write-Host "----- preview start -----"
+            Write-Host $text
+            Write-Host "----- preview end -----"
+        } else {
+            Copy-Item $settingsPath $backup -Force
+            [System.IO.File]::WriteAllText($settingsPath, $text, (New-Object System.Text.UTF8Encoding($false)))
+            Write-Ok ("updated " + $settingsPath)
+            Write-Info ("backup: " + $backup)
+        }
+    } else {
+        Write-Info "Zed settings are already up to date"
+    }
+}
+
+# ---------------- 5. wrap up ----------------
+Write-Host ""
+Write-Ok "done"
+Write-Host ("  binary    : " + $ExePath)
+if (-not $NoConfig) {
+    Write-Host ("  zed conf  : " + $settingsPath)
+    Write-Host ("  vize      : " + $VizeExe)
+}
+Write-Host "  next      : restart Zed once so the language server and formatter settings take effect"
+Write-Host "  uninstall : delete the binary and remove the lsp.vue-language-server / languages.* entries"
