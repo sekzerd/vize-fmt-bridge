@@ -2,18 +2,18 @@
 
 [English](README.md) | 简体中文
 
-把 `stdin` 的文本交给 [Vize](https://vizejs.dev) 的格式化器（`vize fmt`），再把结果写回 `stdout`。
+[Vize](https://vizejs.dev)的格式化转换桥，用于Zed / Vscode
 
 存在的理由：Zed / VS Code 这类编辑器的 *external formatter* 只认“stdin 进、stdout 出”，而
 `vize fmt` 只接受文件路径或 glob（`-w` 原地改写），且不读 stdin。这个几十 KB 的小程序在缓冲区
 同一目录下建一个临时文件、调用 `vize fmt -w`、读回内容后删掉它，中间还顺手把 `.prettierrc`
 翻译成 Vize 的格式化参数。
 
-零依赖，只用 std。
+零依赖。
 
 ## 安装
 
-一键脚本会下载对应平台的 release 资产、装好二进制，并自动找到你机器上的 `vize` 和 Zed
+一键脚本下载对应平台的 release 、编译程序，并安装到 `vize` 和 Zed
 配置目录，改好 `settings.json`：
 
 ```bash
