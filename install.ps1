@@ -57,7 +57,6 @@ switch ($env:PROCESSOR_ARCHITECTURE) {
     default { Fail "unsupported architecture: $env:PROCESSOR_ARCHITECTURE" }
 }
 $Target = $arch + "-pc-windows-msvc"
-$Asset  = $BinName + "-" + $Target + ".zip"
 
 if (-not $Prefix) { $Prefix = Join-Path $env:LOCALAPPDATA ("Programs\" + $BinName) }
 $ExePath = Join-Path $Prefix ($BinName + ".exe")
@@ -154,6 +153,16 @@ if ($DryRun) {
             Write-Info ("using local file: " + $FromFile)
             Copy-Item $FromFile $ExePath -Force
         } else {
+            # Assets carry the version since v0.2.1; older releases used "<bin>-<target>.zip".
+            $names = @()
+            if ($Tag) { $names += ($BinName + "-" + $Tag + "-" + $Target + ".zip") }
+            $names += ($BinName + "-" + $Target + ".zip")
+            $Asset = $null
+            foreach ($n in $names) {
+                if ($release.assets | Where-Object { $_.name -eq $n }) { $Asset = $n; break }
+            }
+            if (-not $Asset) { Fail ("release " + $Tag + " has neither " + ($names -join " nor ")) }
+
             Write-Info ("downloading " + $Asset + " (" + $Tag + ")")
             $zip = Join-Path $tmp $Asset
             Save-Asset $release $Asset $zip

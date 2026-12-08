@@ -118,8 +118,6 @@ if [ -z "$TARGET" ]; then
     esac
 fi
 
-ASSET="${BIN}-${TARGET}.tar.gz"
-
 if [ -z "$PREFIX" ]; then
     PREFIX="${XDG_BIN_HOME:-$HOME/.local/bin}"
 fi
@@ -156,6 +154,13 @@ installed_tag() {
     fi
 }
 
+# look up one asset URL in the cached release JSON
+asset_url() {
+    printf '%s' "$RELEASE_JSON" \
+        | grep -o "\"browser_download_url\"[[:space:]]*:[[:space:]]*\"[^\"]*/$1\"" \
+        | head -n1 | sed 's/.*"\(https[^"]*\)"$/\1/'
+}
+
 install_binary() {
     if [ -n "$FROM_FILE" ]; then
         [ -f "$FROM_FILE" ] || fail "not found: $FROM_FILE"
@@ -163,10 +168,14 @@ install_binary() {
         cp "$FROM_FILE" "$BIN_PATH"
     else
         json=$RELEASE_JSON
-        url=$(printf '%s' "$json" \
-            | grep -o "\"browser_download_url\"[[:space:]]*:[[:space:]]*\"[^\"]*/${ASSET}\"" \
-            | head -n1 | sed 's/.*"\(https[^"]*\)"$/\1/')
-        [ -n "$url" ] || fail "release $TAG has no $ASSET (pass --target for another platform, or publish a build first)"
+        # Assets carry the version since v0.2.1; older releases used "<bin>-<target>.<ext>".
+        ASSET="${BIN}-${TAG}-${TARGET}.tar.gz"
+        url=$(asset_url "$ASSET")
+        if [ -z "$url" ]; then
+            ASSET="${BIN}-${TARGET}.tar.gz"
+            url=$(asset_url "$ASSET")
+        fi
+        [ -n "$url" ] || fail "release $TAG has neither ${BIN}-${TAG}-${TARGET}.tar.gz nor ${BIN}-${TARGET}.tar.gz (pass --target for another platform, or publish a build first)"
 
         tmpd=$(mktemp -d)
         # curl/tar are native binaries on MSYS and cannot open /tmp/... paths

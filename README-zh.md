@@ -55,10 +55,12 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | `--force` / `-Force` | 版本相同也强制重装 |
 | `--check` / `-Check` | 只打印已装版本与最新版本 |
 
-发布资产命名（每个都带 `.sha256`）：
-`vize-fmt-bridge-{x86_64,aarch64}-unknown-linux-gnu.tar.gz`、
-`vize-fmt-bridge-{x86_64,aarch64}-apple-darwin.tar.gz`、
-`vize-fmt-bridge-x86_64-pc-windows-msvc.zip`。
+发布资产命名（每个都带 `.sha256`，版本取自 tag）：
+`vize-fmt-bridge-<tag>-{x86_64,aarch64}-unknown-linux-gnu.tar.gz`、
+`vize-fmt-bridge-<tag>-{x86_64,aarch64}-apple-darwin.tar.gz`、
+`vize-fmt-bridge-<tag>-x86_64-pc-windows-msvc.zip`
+（例如 `vize-fmt-bridge-v0.2.1-x86_64-pc-windows-msvc.zip`）。安装脚本同时兼容旧的不带版本的名字，
+所以 v0.2.1 之前的 release 依然能装。
 
 ## 用法
 

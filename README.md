@@ -58,10 +58,12 @@ PATH the editor inherits. Useful flags:
 | `--force` / `-Force` | Reinstall even when the installed version already matches |
 | `--check` / `-Check` | Print installed vs latest and exit |
 
-Binaries are published per target with matching `.sha256` files:
-`vize-fmt-bridge-{x86_64,aarch64}-unknown-linux-gnu.tar.gz`,
-`vize-fmt-bridge-{x86_64,aarch64}-apple-darwin.tar.gz`,
-`vize-fmt-bridge-x86_64-pc-windows-msvc.zip`.
+Binaries are published per target with matching `.sha256` files, named after the release tag:
+`vize-fmt-bridge-<tag>-{x86_64,aarch64}-unknown-linux-gnu.tar.gz`,
+`vize-fmt-bridge-<tag>-{x86_64,aarch64}-apple-darwin.tar.gz`,
+`vize-fmt-bridge-<tag>-x86_64-pc-windows-msvc.zip`
+(e.g. `vize-fmt-bridge-v0.2.1-x86_64-pc-windows-msvc.zip`). The installers also accept the older
+unversioned names, so releases published before v0.2.1 still install.
 
 ## Usage
 

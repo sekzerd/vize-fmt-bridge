@@ -60,12 +60,25 @@ jobs:
             cargo build --release --target ${{ matrix.target }}
           fi
 
-      - name: 打包
+      - name: 解析版本
+        id: ver
         shell: bash
         run: |
           set -euo pipefail
-          NAME="vize-fmt-bridge-${{ matrix.target }}"
-          OUT="dist/$NAME"
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          # 只允许字母数字点横线，避免资产名出现意外字符
+          SAFE=$(printf '%s' "$TAG" | tr -c 'A-Za-z0-9._-' '-' | sed 's/-\+$//')
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "safe=$SAFE" >> "$GITHUB_OUTPUT"
+          echo "version resolved from ref: $TAG"
+
+      - name: 打包
+        shell: bash
+        env:
+          VERSION: ${{ steps.ver.outputs.safe }}
+        run: |
+          set -euo pipefail
+          NAME="vize-fmt-bridge-${VERSION}-${{ matrix.target }}"
           mkdir -p dist stage
 
           if [ "${{ matrix.os }}" = "windows-latest" ]; then
@@ -100,6 +113,10 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      - name: 资产清单
+        shell: bash
+        run: ls -l dist
 
       - name: 创建 Release
         uses: softprops/action-gh-release@v2
