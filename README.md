@@ -25,8 +25,8 @@ curl -fsSL https://raw.githubusercontent.com/sekzerd/vize-fmt-bridge/main/instal
 
 ```powershell
 # Windows
-powershell -ExecutionPolicy Bypass -File .\install.ps1
-# or: irm https://raw.githubusercontent.com/sekzerd/vize-fmt-bridge/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/sekzerd/vize-fmt-bridge/main/install.ps1 | iex
+# or: powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
 The installer writes, without overwriting keys you already have (only paths are refreshed):
