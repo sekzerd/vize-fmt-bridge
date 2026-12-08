@@ -38,12 +38,50 @@ param(
     # Reinstall even when the installed version already matches
     [switch]$Force,
     # Report installed vs latest and exit without touching anything
-    [switch]$Check
+    [switch]$Check,
+    # HTTP(S) proxy for the GitHub calls, e.g. http://127.0.0.1:10808 (also read from $env:HTTPS_PROXY)
+    [string]$Proxy
 )
 
 $ErrorActionPreference = "Stop"
 $Repo    = "sekzerd/vize-fmt-bridge"
 $BinName = "vize-fmt-bridge"
+
+# GitHub needs TLS 1.2; Windows PowerShell 5.1 defaults lower on some machines.
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
+
+function Resolve-Proxy {
+    if ($Proxy) { return $Proxy }
+    foreach ($n in @("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")) {
+        $v = [Environment]::GetEnvironmentVariable($n)
+        if ($v) { return $v }
+    }
+    return ""
+}
+$ProxyUrl = Resolve-Proxy
+
+# Every network call is bounded: without a timeout a filtered connection looks like a hang.
+function Invoke-ReleaseApi([string]$url) {
+    $p = @{
+        Uri             = $url
+        Headers         = @{ "User-Agent" = "vize-fmt-bridge-installer" }
+        TimeoutSec      = 60
+        UseBasicParsing = $true
+    }
+    if ($ProxyUrl) { $p.Proxy = $ProxyUrl }
+    Invoke-RestMethod @p
+}
+
+function Save-Url([string]$url, [string]$dest) {
+    $p = @{
+        Uri             = $url
+        OutFile         = $dest
+        TimeoutSec      = 600
+        UseBasicParsing = $true
+    }
+    if ($ProxyUrl) { $p.Proxy = $ProxyUrl }
+    Invoke-WebRequest @p
+}
 
 function Write-Info($m)  { Write-Host "[vize-bridge] $m" -ForegroundColor Cyan }
 function Write-Ok($m)    { Write-Host "[vize-bridge] $m" -ForegroundColor Green }
@@ -77,7 +115,7 @@ function Get-Release([string]$ver) {
     } else {
         "https://api.github.com/repos/$Repo/releases/tags/$ver"
     }
-    return Invoke-RestMethod -Uri $api -Headers @{ "User-Agent" = "vize-fmt-bridge-installer" }
+    return Invoke-ReleaseApi $api
 }
 
 function Save-Asset($release, [string]$name, [string]$dest) {
@@ -86,12 +124,12 @@ function Save-Asset($release, [string]$name, [string]$dest) {
         $have = ($release.assets | ForEach-Object { $_.name }) -join ", "
         Fail ("release " + $release.tag_name + " has no " + $name + ". Available assets: " + $have)
     }
-    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $dest -UseBasicParsing
+    Save-Url $asset.browser_download_url $dest
 
     $shaAsset = $release.assets | Where-Object { $_.name -eq ($name + ".sha256") }
     if ($shaAsset) {
         $shaFile = $dest + ".sha256"
-        Invoke-WebRequest -Uri $shaAsset.browser_download_url -OutFile $shaFile -UseBasicParsing
+        Save-Url $shaAsset.browser_download_url $shaFile
         $expect = (([string](Get-Content $shaFile -Raw)) -split "\s+")[0].ToLower()
         $actual = (Get-FileHash $dest -Algorithm SHA256).Hash.ToLower()
         Remove-Item $shaFile -ErrorAction SilentlyContinue
@@ -118,8 +156,17 @@ function Normalize-Ver([string]$v) { return ($v -replace '^v', '') }
 $release = $null
 $Tag = ""
 if (-not $FromFile) {
-    $release = Get-Release $Version
+    Write-Info ("proxy: " + $(if ($ProxyUrl) { $ProxyUrl } else { "none (using the system default)" }))
+    Write-Info ("resolving " + $(if ($Version -eq "latest") { "the latest release" } else { $Version }) + " from api.github.com ...")
+    try {
+        $release = Get-Release $Version
+    } catch {
+        Fail ("could not reach api.github.com: " + $_.Exception.Message +
+              ". If you are behind a proxy, run with -Proxy http://127.0.0.1:10808 (or set `$env:HTTPS_PROXY).")
+    }
+    if (-not $release -or -not $release.tag_name) { Fail "could not determine the latest release tag" }
     $Tag = [string]$release.tag_name
+    Write-Ok ("release: " + $Tag)
 }
 $Installed = Get-InstalledTag
 

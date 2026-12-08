@@ -182,13 +182,13 @@ install_binary() {
         tmpd_host=$(to_host_path "$tmpd")
         trap 'rm -rf "$tmpd"' EXIT
         info "downloading $ASSET ($TAG)"
-        curl -fsSL -o "$tmpd_host/$ASSET" "$url" || fail "download failed: $url"
+        curl -fsSL --connect-timeout 15 --max-time 600 -o "$tmpd_host/$ASSET" "$url" || fail "download failed: $url"
 
         sha_url=$(printf '%s' "$json" \
             | grep -o "\"browser_download_url\"[[:space:]]*:[[:space:]]*\"[^\"]*/${ASSET}.sha256\"" \
             | head -n1 | sed 's/.*"\(https[^"]*\)"$/\1/')
         if [ -n "$sha_url" ]; then
-            curl -fsSL -o "$tmpd_host/$ASSET.sha256" "$sha_url" || true
+            curl -fsSL --connect-timeout 15 --max-time 60 -o "$tmpd_host/$ASSET.sha256" "$sha_url" || true
             if [ -s "$tmpd/$ASSET.sha256" ]; then
                 expect=$(awk '{print $1}' "$tmpd/$ASSET.sha256" | head -n1)
                 if command -v sha256sum >/dev/null 2>&1; then
@@ -214,8 +214,9 @@ install_binary() {
 TAG=""
 if [ -z "$FROM_FILE" ]; then
     # Fetch once into a global: `TAG=$(remote_tag)` would run in a subshell and lose RELEASE_JSON.
-    RELEASE_JSON=$(curl -fsSL -H 'User-Agent: vize-fmt-bridge-installer' "$(api_url)") \
-        || fail "could not fetch release info ($VERSION); the repo may not have a release yet"
+    RELEASE_JSON=$(curl -fsSL --connect-timeout 15 --max-time 60 \
+        -H 'User-Agent: vize-fmt-bridge-installer' "$(api_url)") \
+        || fail "could not fetch release info ($VERSION): network or proxy problem. If you need a proxy, export https_proxy=http://127.0.0.1:10808 (curl honours http_proxy/https_proxy), or publish a build first"
     if [ "$VERSION" = "latest" ]; then
         TAG=$(printf '%s' "$RELEASE_JSON" | tag_from_json)
         [ -n "$TAG" ] || fail "could not determine the latest release tag"
