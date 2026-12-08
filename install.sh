@@ -150,7 +150,13 @@ installed_tag() {
     if [ -f "$VERSION_FILE" ]; then
         head -n1 "$VERSION_FILE"
     elif [ -x "$BIN_PATH" ]; then
-        "$BIN_PATH" --version 2>/dev/null | awk '{print "v" $2}'
+        # </dev/null + timeout: an older build without --version falls back to reading stdin and
+        # would hang forever in an interactive shell
+        if command -v timeout >/dev/null 2>&1; then
+            timeout 5 "$BIN_PATH" --version </dev/null 2>/dev/null | awk '{print "v" $2}'
+        else
+            "$BIN_PATH" --version </dev/null 2>/dev/null | awk '{print "v" $2}'
+        fi
     fi
 }
 

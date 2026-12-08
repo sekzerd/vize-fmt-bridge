@@ -140,14 +140,33 @@ function Save-Asset($release, [string]$name, [string]$dest) {
 
 $VersionFile = Join-Path $Prefix "VERSION"
 
+# Run "<exe> --version" without blocking: an older build that does not know the flag falls back to
+# reading stdin, and an inherited console stdin would make it wait forever.
+function Get-ExeVersion([string]$exe) {
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $exe
+        $psi.Arguments = "--version"
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardInput = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $proc.StandardInput.Close()
+        if (-not $proc.WaitForExit(5000)) {
+            try { $proc.Kill() } catch { }
+            return ""
+        }
+        $out = $proc.StandardOutput.ReadToEnd()
+        if ($out -match '(\d+\.\d+\.\d+)') { return "v" + $Matches[1] }
+    } catch { }
+    return ""
+}
+
 function Get-InstalledTag {
     if (Test-Path $VersionFile) { return [string]((Get-Content $VersionFile -Raw)).Trim() }
-    if (Test-Path $ExePath) {
-        try {
-            $out = & $ExePath --version 2>$null
-            if ($out -match '(\d+\.\d+\.\d+)') { return "v" + $Matches[1] }
-        } catch { }
-    }
+    if (Test-Path $ExePath) { return (Get-ExeVersion $ExePath) }
     return ""
 }
 
