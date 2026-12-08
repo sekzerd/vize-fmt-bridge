@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Install vize-fmt-bridge from a GitHub release and wire it into Zed's formatting and
     Vue language-server configuration.
@@ -48,7 +48,13 @@ $BinName = "vize-fmt-bridge"
 function Write-Info($m)  { Write-Host "[vize-bridge] $m" -ForegroundColor Cyan }
 function Write-Ok($m)    { Write-Host "[vize-bridge] $m" -ForegroundColor Green }
 function Write-Warn2($m) { Write-Host "[vize-bridge] $m" -ForegroundColor Yellow }
-function Fail($m) { Write-Host "[vize-bridge] error: $m" -ForegroundColor Red; exit 1 }
+function Fail($m) {
+    Write-Host "[vize-bridge] error: $m" -ForegroundColor Red
+    # `irm ... | iex` runs this as a script block: `exit` there closes the user's shell, so only
+    # exit when we were launched via -File.
+    if ($PSCommandPath) { exit 1 }
+    throw ("vize-fmt-bridge installer failed: " + $m)
+}
 
 # ---------------- 1. target platform ----------------
 switch ($env:PROCESSOR_ARCHITECTURE) {
@@ -127,7 +133,8 @@ if ($Check) {
             Write-Host "status    : update available"
         }
     }
-    exit 0
+    if ($PSCommandPath) { exit 0 }
+    return
 }
 
 $NeedInstall = $true

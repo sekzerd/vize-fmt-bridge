@@ -25,6 +25,7 @@ curl -fsSL https://raw.githubusercontent.com/sekzerd/vize-fmt-bridge/main/instal
 # Windows
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 # 或：irm https://raw.githubusercontent.com/sekzerd/vize-fmt-bridge/main/install.ps1 | iex
+#（这种方式没法传参数；要用 -DryRun / -Prefix 等请用上面的 -File 形式）
 ```
 
 写入的内容（已存在的同名键不会被覆盖，只同步路径）：
